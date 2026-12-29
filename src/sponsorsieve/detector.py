@@ -5,6 +5,7 @@ Uses onnxruntime + tokenizers only (no torch), so it runs on a plain CPU.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict
 from pathlib import Path
 from typing import Sequence
@@ -36,8 +37,8 @@ class Detector:
         self.tok.no_padding()
         self.tok.no_truncation()
         opts = ort.SessionOptions()
-        if threads:
-            opts.intra_op_num_threads = threads
+        # More than 8 threads take just as long and only use more of the computer.
+        opts.intra_op_num_threads = threads or max(1, min(8, (os.cpu_count() or 8) // 2))
         file = path / onnx
         if not file.exists():
             file = next(iter(sorted(path.glob("*.onnx"))), None)
