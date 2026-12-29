@@ -166,7 +166,7 @@ function toSpans(segs, p, th, maxGap = 8, minLen = 20, smooth = 1) {
   segs.forEach((seg, i) => {
     if (!(sm[i] >= th || (p[i] >= th && sm[i] >= th * 0.75))) return;
     const last = spans[spans.length - 1];
-    if (last && seg.start - last.end <= maxGap) { last.end = seg.end; last.ps.push(p[i]); }
+    if (last && seg.start - last.end <= maxGap) { last.end = Math.max(last.end, seg.end); last.ps.push(p[i]); }
     else spans.push({ start: seg.start, end: seg.end, ps: [p[i]] });
   });
   return spans.filter((s) => s.end - s.start >= minLen)
@@ -193,7 +193,10 @@ async function run() {
   if (!segs.length) { $("status").textContent = "Paste a transcript first."; return; }
   $("run").disabled = true; $("status").textContent = "Running…";
   const t0 = performance.now();
-  const probs = await segmentProbs(tok, session, segs);
+  let probs;
+  try { probs = await segmentProbs(tok, session, segs); } catch (e) {
+    $("status").textContent = "Something went wrong: " + (e.message || e); $("run").disabled = false; return;
+  }
   const th = Number($("th").value);
   let ads = toSpans(segs, probs.map((r) => r[1]), th).map((a) => ({ ...a, kind: "ad" }));
   if ($("sp").checked) ads = ads.concat(toSpans(segs, probs.map((r) => r[2]), th).map((a) => ({ ...a, kind: "self_promo" })));

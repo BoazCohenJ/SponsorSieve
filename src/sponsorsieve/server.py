@@ -8,6 +8,9 @@ GET  /health  ->  {"ok": true, "version": "..."}
 from __future__ import annotations
 
 import json
+import math
+import sys
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__
@@ -34,7 +37,10 @@ def serve(detector, host: str = "127.0.0.1", port: int = 8765) -> None:
         def do_POST(self):  # noqa: N802
             if self.path != "/v1/detect":
                 return self._send(404, {"error": "not found"})
-            n = int(self.headers.get("Content-Length", 0))
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+            except ValueError:
+                return self._send(400, {"error": "bad Content-Length"})
             if n <= 0 or n > MAX_BODY:
                 return self._send(413, {"error": "body missing or too large"})
             try:
@@ -42,14 +48,24 @@ def serve(detector, host: str = "127.0.0.1", port: int = 8765) -> None:
                 segs = [{"start": float(s["start"]), "end": float(s["end"]), "text": str(s["text"]),
                          **({"id": s["id"]} if "id" in s else {})} for s in req["segments"]]
                 threshold, self_promo = float(req.get("threshold", 0.5)), bool(req.get("self_promo", False))
-            except (ValueError, KeyError, TypeError) as e:
-                return self._send(400, {"error": f"bad request: {e}"})
-            probs = detector.segment_probs(segs)
-            ads = detector.detect(segs, threshold=threshold, include_self_promo=self_promo, probs=probs)
+                if not all(math.isfinite(t) for s in segs for t in (s["start"], s["end"])):
+                    raise ValueError("start and end must be numbers")
+            except (ValueError, KeyError, TypeError, OverflowError) as e:
+                return self._send(400, {"error": f"bad request: {type(e).__name__}: {e}"})
+            try:
+                probs = detector.segment_probs(segs)
+                ads = detector.detect(segs, threshold=threshold, include_self_promo=self_promo, probs=probs)
+            except Exception as e:  # noqa: BLE001 - answer instead of dropping the connection
+                traceback.print_exc(file=sys.stderr)
+                return self._send(500, {"error": f"{type(e).__name__}: {e}"})
             self._send(200, {"ads": ads, "segments": [[round(p, 4) for p in row] for row in probs]})
 
         def log_message(self, *a):
             pass
 
-    print(f"sponsorsieve {__version__} listening on http://{host}:{port}")
-    ThreadingHTTPServer((host, port), Handler).serve_forever()
+    print(f"sponsorsieve {__version__} listening on http://{host}:{port}", flush=True)
+    with ThreadingHTTPServer((host, port), Handler) as httpd:
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            pass

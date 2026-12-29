@@ -21,9 +21,14 @@ AUDIO_EXT = {".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac", ".mp4", "
 
 def load_segments(path: Path, whisper_model: str, device: str = "auto") -> list[dict]:
     if path.suffix.lower() == ".json":
-        d = json.loads(path.read_text(encoding="utf-8"))
-        segs = d["segments"] if isinstance(d, dict) else d
-        return [{"start": float(s["start"]), "end": float(s["end"]), "text": str(s["text"])} for s in segs]
+        try:
+            d = json.loads(path.read_text(encoding="utf-8-sig"))
+            segs = d["segments"] if isinstance(d, dict) else d
+            rows = [{"start": float(s["start"]), "end": float(s["end"]), "text": str(s["text"])} for s in segs]
+        except (ValueError, KeyError, TypeError) as e:
+            sys.exit(f"{path} is not a transcript: expected [{{start, end, text}}] or {{\"segments\": [...]}} "
+                     f"({type(e).__name__}: {e})")
+        return sorted(rows, key=lambda s: s["start"])
     from .transcribe import transcribe
 
     return transcribe(str(path), whisper_model, device)
@@ -45,13 +50,29 @@ def keep_ranges(ads: list[dict]) -> list[tuple[float, float | None]]:
     return keep
 
 
+def check_clean(src: Path, dst: Path) -> None:
+    """Everything that can stop `clean`, checked before the long transcription."""
+    if src.suffix.lower() not in AUDIO_EXT:
+        sys.exit("clean needs the audio file as input")
+    if not shutil.which("ffmpeg"):
+        sys.exit("ffmpeg not found on PATH; it is needed to write the cleaned audio")
+    if not dst.suffix:
+        sys.exit(f"give the output file an extension, such as {dst.name}{src.suffix}")
+    if not dst.resolve().parent.is_dir():
+        sys.exit(f"folder not found: {dst.resolve().parent}")
+    if dst.exists() and dst.samefile(src):
+        sys.exit("the output must be a different file than the input")
+
+
 def cut(src: Path, dst: Path, ads: list[dict]) -> None:
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         sys.exit("ffmpeg not found on PATH; it is needed to write the cleaned audio")
     expr = "+".join(f"between(t,{s:.2f},{e:.2f})" if e is not None else f"gte(t,{s:.2f})"
                     for s, e in keep_ranges(ads))
-    subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", str(src), "-vn",
+    # Chapter marks keep their old times, which are wrong once something is cut out.
+    chapters = ["-map_chapters", "-1"] if ads else []
+    subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", str(src), "-vn", *chapters,
                     "-af", f"aselect='{expr}',asetpts=N/SR/TB", str(dst)], check=True)
 
 
@@ -79,16 +100,21 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--fp32", action="store_true")
     a = ap.parse_args(argv)
 
-    from .detector import Detector
-
     onnx = "model.onnx" if a.fp32 else "model_int8.onnx"
     if a.cmd == "serve":
+        from .detector import Detector
         from .server import serve
 
         serve(Detector(a.model, onnx=onnx), a.host, a.port)
         return
 
+    if not a.input.is_file():
+        sys.exit(f"file not found: {a.input}")
+    if a.cmd == "clean":
+        check_clean(a.input, a.output)
     segs = load_segments(a.input, a.whisper, a.device)
+    from .detector import Detector
+
     ads = Detector(a.model, onnx=onnx).detect(segs, threshold=a.threshold, include_self_promo=a.self_promo)
     if a.cmd == "detect":
         if a.json:
@@ -99,9 +125,10 @@ def main(argv: list[str] | None = None) -> None:
                 print(f"{fmt(x['start'])} - {fmt(x['end'])}  {x['kind']:10} {x['score']:.2f}")
             print(f"{len(ads)} ad span(s), {total / 60:.1f} min")
         return
-    if a.input.suffix.lower() not in AUDIO_EXT:
-        sys.exit("clean needs the audio file as input")
-    cut(a.input, a.output, ads)
+    try:
+        cut(a.input, a.output, ads)
+    except subprocess.CalledProcessError as e:
+        sys.exit(f"ffmpeg could not write {a.output} (exit code {e.returncode})")
     print(f"removed {len(ads)} ad span(s) -> {a.output}")
 
 

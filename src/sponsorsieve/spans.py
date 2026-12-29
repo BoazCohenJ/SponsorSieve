@@ -58,7 +58,7 @@ def segments_to_spans(
         if not f:
             continue
         if spans and seg["start"] - spans[-1][1] <= max_gap:
-            spans[-1][1] = seg["end"]
+            spans[-1][1] = max(spans[-1][1], seg["end"])  # segments can overlap
             spans[-1][2].append(p)
         else:
             spans.append([seg["start"], seg["end"], [p]])

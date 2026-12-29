@@ -58,3 +58,8 @@ def test_score_counts_hits_misses_and_extras():
 def test_score_empty_is_perfect():
     s = score([], [])
     assert s.precision == 1 and s.recall == 1
+
+
+def test_overlapping_segments_do_not_shorten_a_span():
+    s = [{"start": 0, "end": 40}, {"start": 5, "end": 10}]
+    assert segments_to_spans(s, [.9, .9], smooth=0, min_length=0)[0].end == 40

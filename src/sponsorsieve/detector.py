@@ -4,6 +4,7 @@ Uses onnxruntime + tokenizers only (no torch), so it runs on a plain CPU.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import asdict
 from pathlib import Path
 from typing import Sequence
@@ -39,9 +40,11 @@ class Detector:
             opts.intra_op_num_threads = threads
         file = path / onnx
         if not file.exists():
-            file = next(path.glob("*.onnx"))
+            file = next(iter(sorted(path.glob("*.onnx"))), None)
+            if file is None:
+                raise FileNotFoundError(f"no {onnx} in {path}")
         self.sess = ort.InferenceSession(str(file), opts, providers=["CPUExecutionProvider"])
-        cfg = __import__("json").loads((path / "config.json").read_text(encoding="utf-8"))
+        cfg = json.loads((path / "config.json").read_text(encoding="utf-8"))
         self.cls_id, self.sep_id = cfg.get("cls_token_id", 50281), cfg.get("sep_token_id", 50282)
 
     def _encode(self, text: str) -> list[int]:
